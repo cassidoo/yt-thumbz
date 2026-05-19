@@ -18,3 +18,13 @@ The app prefers a locally installed `MonoLisa` font and falls back to common mon
 ```sh
 npm run build
 ```
+
+This creates the compiled Electron/Vite app in `out\`.
+
+## Make the Windows app
+
+```sh
+npm run dist
+```
+
+This creates a double-clickable Windows app at `release\Thumbnail Generator.exe`.
