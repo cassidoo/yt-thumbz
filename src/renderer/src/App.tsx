@@ -29,8 +29,11 @@ type ImageSettings = {
 	gradientColor: string;
 };
 
+type ImageSourceMode = "upload" | "camera";
+
 type DrawOptions = {
-	image: HTMLImageElement | null;
+	image: HTMLImageElement | HTMLVideoElement | null;
+	mirrorImage?: boolean;
 	text: string;
 	typography: Omit<TypographySettings, "auto">;
 	imageSettings: ImageSettings;
@@ -167,15 +170,17 @@ function drawThumbnail(canvas: HTMLCanvasElement, options: DrawOptions): void {
 	ctx.fillStyle = options.imageSettings.gradientColor;
 	ctx.fillRect(0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);
 
-	if (options.image) {
+	const imageSize = options.image ? getSourceSize(options.image) : null;
+
+	if (options.image && imageSize && imageSize.width > 0) {
 		const coverScale =
 			Math.max(
-				THUMBNAIL_WIDTH / options.image.naturalWidth,
-				THUMBNAIL_HEIGHT / options.image.naturalHeight,
+				THUMBNAIL_WIDTH / imageSize.width,
+				THUMBNAIL_HEIGHT / imageSize.height,
 			) *
 			(options.imageSettings.zoom / 100);
-		const drawWidth = options.image.naturalWidth * coverScale;
-		const drawHeight = options.image.naturalHeight * coverScale;
+		const drawWidth = imageSize.width * coverScale;
+		const drawHeight = imageSize.height * coverScale;
 		const extraX = THUMBNAIL_WIDTH - drawWidth;
 		const extraY = THUMBNAIL_HEIGHT - drawHeight;
 		const drawX =
@@ -191,6 +196,10 @@ function drawThumbnail(canvas: HTMLCanvasElement, options: DrawOptions): void {
 			THUMBNAIL_HEIGHT,
 		);
 		ctx.clip();
+		if (options.mirrorImage) {
+			ctx.translate(drawX * 2 + drawWidth, 0);
+			ctx.scale(-1, 1);
+		}
 		ctx.drawImage(options.image, drawX, drawY, drawWidth, drawHeight);
 		ctx.restore();
 	} else {
@@ -246,6 +255,37 @@ function drawThumbnail(canvas: HTMLCanvasElement, options: DrawOptions): void {
 	});
 }
 
+/** Returns the intrinsic pixel size of an image or video frame source. */
+function getSourceSize(source: HTMLImageElement | HTMLVideoElement): {
+	width: number;
+	height: number;
+} {
+	if (source instanceof HTMLVideoElement) {
+		return { width: source.videoWidth, height: source.videoHeight };
+	}
+
+	return { width: source.naturalWidth, height: source.naturalHeight };
+}
+
+/** Grabs the current video frame as a PNG data URL, optionally mirrored horizontally. */
+function captureVideoFrame(video: HTMLVideoElement, mirror: boolean): string {
+	const canvas = document.createElement("canvas");
+	canvas.width = video.videoWidth;
+	canvas.height = video.videoHeight;
+	const ctx = canvas.getContext("2d");
+
+	if (!ctx) {
+		throw new Error("Could not capture the camera frame.");
+	}
+
+	if (mirror) {
+		ctx.translate(canvas.width, 0);
+		ctx.scale(-1, 1);
+	}
+	ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+	return canvas.toDataURL("image/png");
+}
+
 function fileToImage(file: File): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const reader = new FileReader();
@@ -297,6 +337,14 @@ export function App(): ReactElement {
 		"Choose a screen grab to start.",
 	);
 	const [isSaving, setIsSaving] = useState(false);
+	const videoRef = useRef<HTMLVideoElement>(null);
+	const [sourceMode, setSourceMode] = useState<ImageSourceMode>("upload");
+	const [isCameraLive, setIsCameraLive] = useState(false);
+	const [isCameraReady, setIsCameraReady] = useState(false);
+	const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
+	const [selectedCameraId, setSelectedCameraId] = useState("");
+	const [activeCameraId, setActiveCameraId] = useState("");
+	const [mirrorCamera, setMirrorCamera] = useState(true);
 
 	const effectiveTypography = useMemo(() => {
 		if (!typography.auto) {
@@ -335,10 +383,103 @@ export function App(): ReactElement {
 	}, [imageDataUrl, imageName]);
 
 	useEffect(() => {
+		if (!isCameraLive) {
+			return;
+		}
+
+		const video = videoRef.current;
+		let stream: MediaStream | null = null;
+		let canceled = false;
+
+		const refreshCameras = async (): Promise<void> => {
+			const devices = await navigator.mediaDevices.enumerateDevices();
+			if (!canceled) {
+				setCameras(devices.filter((device) => device.kind === "videoinput"));
+			}
+		};
+
+		setIsCameraReady(false);
+		setMessage("Starting camera...");
+		navigator.mediaDevices
+			.getUserMedia({
+				audio: false,
+				video: {
+					deviceId: selectedCameraId ? { exact: selectedCameraId } : undefined,
+					width: { ideal: 1920 },
+					height: { ideal: 1080 },
+				},
+			})
+			.then(async (mediaStream) => {
+				if (canceled) {
+					mediaStream.getTracks().forEach((track) => track.stop());
+					return;
+				}
+
+				stream = mediaStream;
+				setActiveCameraId(
+					mediaStream.getVideoTracks()[0]?.getSettings().deviceId ?? "",
+				);
+				await refreshCameras();
+
+				if (video) {
+					video.srcObject = mediaStream;
+					await video.play();
+				}
+				if (!canceled) {
+					setIsCameraReady(true);
+					setMessage("Camera is live. Frame your shot and capture.");
+				}
+			})
+			.catch((error: Error) => {
+				if (!canceled) {
+					setMessage(
+						error.name === "NotFoundError"
+							? "No camera was found. Connect one and try again."
+							: error.name === "NotAllowedError"
+								? "Camera access was blocked."
+								: `Could not start the camera: ${error.message}`,
+					);
+				}
+			});
+
+		navigator.mediaDevices.addEventListener("devicechange", refreshCameras);
+
+		return () => {
+			canceled = true;
+			navigator.mediaDevices.removeEventListener(
+				"devicechange",
+				refreshCameras,
+			);
+			stream?.getTracks().forEach((track) => track.stop());
+			if (video) {
+				video.srcObject = null;
+			}
+			setIsCameraReady(false);
+		};
+	}, [isCameraLive, selectedCameraId]);
+
+	useEffect(() => {
 		const canvas = canvasRef.current;
+		const video = videoRef.current;
 
 		if (!canvas) {
 			return;
+		}
+
+		if (isCameraLive && isCameraReady && video) {
+			let frameId = 0;
+			const renderFrame = (): void => {
+				drawThumbnail(canvas, {
+					image: video,
+					mirrorImage: mirrorCamera,
+					text,
+					typography: effectiveTypography,
+					imageSettings,
+				});
+				frameId = requestAnimationFrame(renderFrame);
+			};
+			renderFrame();
+			return () => cancelAnimationFrame(frameId);
 		}
 
 		drawThumbnail(canvas, {
@@ -347,7 +488,45 @@ export function App(): ReactElement {
 			typography: effectiveTypography,
 			imageSettings,
 		});
-	}, [effectiveTypography, imageSettings, loadedImage, text]);
+	}, [
+		effectiveTypography,
+		imageSettings,
+		isCameraLive,
+		isCameraReady,
+		loadedImage,
+		mirrorCamera,
+		text,
+	]);
+
+	const changeSourceMode = (mode: ImageSourceMode): void => {
+		setSourceMode(mode);
+		setIsCameraLive(mode === "camera");
+		if (mode === "upload") {
+			setMessage(
+				loadedImage ? "Camera stopped." : "Choose a screen grab to start.",
+			);
+		}
+	};
+
+	const capturePhoto = (): void => {
+		const video = videoRef.current;
+
+		if (!video || !isCameraReady) {
+			setMessage("The camera is not ready yet.");
+			return;
+		}
+
+		try {
+			const dataUrl = captureVideoFrame(video, mirrorCamera);
+			setImageName("camera photo");
+			setImageDataUrl(dataUrl);
+			setIsCameraLive(false);
+		} catch (error) {
+			setMessage(
+				error instanceof Error ? error.message : "Could not take the photo.",
+			);
+		}
+	};
 
 	const handleImageChange = useCallback(
 		async (event: ChangeEvent<HTMLInputElement>) => {
@@ -452,10 +631,91 @@ export function App(): ReactElement {
 			</section>
 
 			<aside className="controls-panel" aria-label="Thumbnail controls">
-				<label className="file-picker">
-					<span>Background image</span>
-					<input type="file" accept="image/*" onChange={handleImageChange} />
-				</label>
+				<div className="section-heading">
+					<h2>Background image</h2>
+					<div
+						className="segmented-toggle"
+						role="radiogroup"
+						aria-label="Image source"
+					>
+						<button
+							type="button"
+							role="radio"
+							aria-checked={sourceMode === "upload"}
+							className={sourceMode === "upload" ? "active" : undefined}
+							onClick={() => changeSourceMode("upload")}
+						>
+							Upload photo
+						</button>
+						<button
+							type="button"
+							role="radio"
+							aria-checked={sourceMode === "camera"}
+							className={sourceMode === "camera" ? "active" : undefined}
+							onClick={() => changeSourceMode("camera")}
+						>
+							Take photo
+						</button>
+					</div>
+				</div>
+
+				<video ref={videoRef} className="camera-feed" muted playsInline />
+
+				{sourceMode === "upload" ? (
+					<label className="file-picker">
+						<span className="visually-hidden">Choose an image file</span>
+						<input type="file" accept="image/*" onChange={handleImageChange} />
+					</label>
+				) : (
+					<div className="camera-controls">
+						<label>
+							Camera
+							<select
+								value={selectedCameraId || activeCameraId}
+								disabled={cameras.length === 0}
+								onChange={(event) => {
+									setSelectedCameraId(event.target.value);
+									setIsCameraLive(true);
+								}}
+							>
+								{cameras.length === 0 && <option value="">No cameras found</option>}
+								{cameras.map((camera, index) => (
+									<option key={camera.deviceId} value={camera.deviceId}>
+										{camera.label || `Camera ${index + 1}`}
+									</option>
+								))}
+							</select>
+						</label>
+						<div className="control-row checkbox-row">
+							<label>
+								<input
+									type="checkbox"
+									checked={mirrorCamera}
+									onChange={(event) => setMirrorCamera(event.target.checked)}
+								/>
+								Mirror image
+							</label>
+							{isCameraLive ? (
+								<button
+									type="button"
+									className="secondary"
+									disabled={!isCameraReady}
+									onClick={capturePhoto}
+								>
+									Capture
+								</button>
+							) : (
+								<button
+									type="button"
+									className="secondary"
+									onClick={() => setIsCameraLive(true)}
+								>
+									Retake
+								</button>
+							)}
+						</div>
+					</div>
+				)}
 
 				<label>
 					Thumbnail text

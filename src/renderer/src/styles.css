@@ -28,6 +28,7 @@ body {
 
 button,
 input,
+select,
 textarea {
 	font: inherit;
 }
@@ -237,4 +238,64 @@ output {
 	font-size: 0.9rem;
 	line-height: 1.4;
 	overflow-wrap: anywhere;
+}
+
+.segmented-toggle {
+	display: inline-flex;
+	gap: 2px;
+	padding: 3px;
+	border: 1px solid #d9d9d9;
+	border-radius: 999px;
+	background: #f2f2f2;
+}
+
+.segmented-toggle button {
+	background: transparent;
+	color: #606060;
+	padding: 6px 12px;
+	font-size: 0.85rem;
+	white-space: nowrap;
+	transition:
+		background-color 120ms ease,
+		color 120ms ease;
+}
+
+.segmented-toggle button:hover {
+	color: #0f0f0f;
+}
+
+.segmented-toggle button.active {
+	background: #0f0f0f;
+	color: #fff;
+}
+
+.camera-controls {
+	display: grid;
+	gap: 12px;
+}
+
+select {
+	width: 100%;
+	border: 1px solid #d9d9d9;
+	border-radius: 10px;
+	background: #fff;
+	color: #0f0f0f;
+	padding: 10px 12px;
+	font-weight: 500;
+}
+
+select:focus {
+	border-color: #065fd4;
+	box-shadow: 0 0 0 1px #065fd4;
+	outline: none;
+}
+
+.camera-feed,
+.visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
 }
