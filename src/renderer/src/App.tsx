@@ -3,8 +3,9 @@ import type { ChangeEvent, ReactElement } from "react";
 
 const THUMBNAIL_WIDTH = 1280;
 const THUMBNAIL_HEIGHT = 720;
-const TEXT_MAX_WIDTH = 1160;
-const TEXT_SAFE_MARGIN = (THUMBNAIL_WIDTH - TEXT_MAX_WIDTH) / 2;
+const IMAGE_OFFSET_X = 168;
+const TEXT_MAX_WIDTH = 700;
+const TEXT_LEFT = 22;
 const FONT_FAMILY =
 	'"MonoLisa", "Monolisa", "Cascadia Mono", "Consolas", monospace';
 
@@ -25,6 +26,7 @@ type ImageSettings = {
 	positionY: number;
 	zoom: number;
 	overlayOpacity: number;
+	gradientColor: string;
 };
 
 type DrawOptions = {
@@ -42,7 +44,7 @@ const defaultTypography: TypographySettings = {
 	shadowBlur: 18,
 	shadowOffsetX: 10,
 	shadowOffsetY: 12,
-	horizontalPosition: 50,
+	horizontalPosition: 0,
 	verticalPosition: 52,
 };
 
@@ -51,6 +53,7 @@ const defaultImageSettings: ImageSettings = {
 	positionY: 50,
 	zoom: 100,
 	overlayOpacity: 0,
+	gradientColor: "#000000",
 };
 
 function setCanvasFont(ctx: CanvasRenderingContext2D, fontSize: number): void {
@@ -75,10 +78,28 @@ function wrapText(
 			continue;
 		}
 
-		let currentLine = words[0];
+		let currentLine = "";
 
-		for (const word of words.slice(1)) {
-			const nextLine = `${currentLine} ${word}`;
+		for (const word of words) {
+			if (ctx.measureText(word).width > maxWidth) {
+				if (currentLine) {
+					lines.push(currentLine);
+					currentLine = "";
+				}
+
+				for (const character of word) {
+					const nextLine = currentLine + character;
+					if (currentLine && ctx.measureText(nextLine).width > maxWidth) {
+						lines.push(currentLine);
+						currentLine = character;
+					} else {
+						currentLine = nextLine;
+					}
+				}
+				continue;
+			}
+
+			const nextLine = currentLine ? `${currentLine} ${word}` : word;
 			if (ctx.measureText(nextLine).width <= maxWidth) {
 				currentLine = nextLine;
 			} else {
@@ -91,10 +112,6 @@ function wrapText(
 	}
 
 	return lines.length > 0 ? lines : [""];
-}
-
-function clamp(value: number, min: number, max: number): number {
-	return Math.min(Math.max(value, min), max);
 }
 
 function getAutoTypography(
@@ -113,9 +130,28 @@ function getAutoTypography(
 		largeLines.length <= 2 &&
 		largeLines.every((line) => ctx.measureText(line).width <= TEXT_MAX_WIDTH);
 
-	return fitsAsShortTitle
+	const startingSize = fitsAsShortTitle
 		? { fontSize: 250, lineHeight: 220 }
 		: { fontSize: 160, lineHeight: 150 };
+	const words = text.trim().split(/\s+/);
+	const lineHeightRatio = startingSize.lineHeight / startingSize.fontSize;
+	let fontSize = startingSize.fontSize;
+
+	while (fontSize > 24) {
+		setCanvasFont(ctx, fontSize);
+		const lines = wrapText(ctx, text, TEXT_MAX_WIDTH);
+		const lineHeight = Math.round(fontSize * lineHeightRatio);
+		const textHeight = (lines.length - 1) * lineHeight + fontSize;
+		if (
+			words.every((word) => ctx.measureText(word).width <= TEXT_MAX_WIDTH) &&
+			textHeight <= THUMBNAIL_HEIGHT - TEXT_LEFT * 2
+		) {
+			return { fontSize, lineHeight };
+		}
+		fontSize -= 1;
+	}
+
+	return { fontSize, lineHeight: Math.round(fontSize * lineHeightRatio) };
 }
 
 function drawThumbnail(canvas: HTMLCanvasElement, options: DrawOptions): void {
@@ -128,6 +164,8 @@ function drawThumbnail(canvas: HTMLCanvasElement, options: DrawOptions): void {
 	canvas.width = THUMBNAIL_WIDTH;
 	canvas.height = THUMBNAIL_HEIGHT;
 	ctx.clearRect(0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);
+	ctx.fillStyle = options.imageSettings.gradientColor;
+	ctx.fillRect(0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);
 
 	if (options.image) {
 		const coverScale =
@@ -140,10 +178,21 @@ function drawThumbnail(canvas: HTMLCanvasElement, options: DrawOptions): void {
 		const drawHeight = options.image.naturalHeight * coverScale;
 		const extraX = THUMBNAIL_WIDTH - drawWidth;
 		const extraY = THUMBNAIL_HEIGHT - drawHeight;
-		const drawX = extraX * (options.imageSettings.positionX / 100);
+		const drawX =
+			IMAGE_OFFSET_X + extraX * (options.imageSettings.positionX / 100);
 		const drawY = extraY * (options.imageSettings.positionY / 100);
 
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(
+			IMAGE_OFFSET_X,
+			0,
+			THUMBNAIL_WIDTH - IMAGE_OFFSET_X,
+			THUMBNAIL_HEIGHT,
+		);
+		ctx.clip();
 		ctx.drawImage(options.image, drawX, drawY, drawWidth, drawHeight);
+		ctx.restore();
 	} else {
 		const gradient = ctx.createLinearGradient(
 			0,
@@ -162,18 +211,20 @@ function drawThumbnail(canvas: HTMLCanvasElement, options: DrawOptions): void {
 		ctx.fillRect(0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);
 	}
 
+	const gradient = ctx.createLinearGradient(0, 0, THUMBNAIL_WIDTH, 0);
+	gradient.addColorStop(0, options.imageSettings.gradientColor);
+	gradient.addColorStop(0.2, options.imageSettings.gradientColor);
+	gradient.addColorStop(0.6, `${options.imageSettings.gradientColor}00`);
+	ctx.fillStyle = gradient;
+	ctx.fillRect(0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);
+
 	setCanvasFont(ctx, options.typography.fontSize);
 	const lines = wrapText(ctx, options.text, TEXT_MAX_WIDTH);
-	const blockWidth = Math.max(
-		...lines.map((line) => ctx.measureText(line).width),
-	);
-	const maxTextLeft = THUMBNAIL_WIDTH - blockWidth - TEXT_SAFE_MARGIN;
+	const maxTextLeft = THUMBNAIL_WIDTH - TEXT_MAX_WIDTH - TEXT_LEFT;
 	const textLeft =
-		maxTextLeft >= TEXT_SAFE_MARGIN
-			? TEXT_SAFE_MARGIN +
-				(maxTextLeft - TEXT_SAFE_MARGIN) *
-					(options.typography.horizontalPosition / 100)
-			: clamp((THUMBNAIL_WIDTH - blockWidth) / 2, 0, TEXT_SAFE_MARGIN);
+		TEXT_LEFT +
+		(maxTextLeft - TEXT_LEFT) *
+			(options.typography.horizontalPosition / 100);
 	const centerY =
 		THUMBNAIL_HEIGHT * (options.typography.verticalPosition / 100);
 	const blockHeight = (lines.length - 1) * options.typography.lineHeight;
@@ -435,7 +486,7 @@ export function App(): ReactElement {
 					<RangeControl
 						label="Font size"
 						value={effectiveTypography.fontSize}
-						min={80}
+						min={24}
 						max={300}
 						step={1}
 						disabled={typography.auto}
@@ -444,7 +495,7 @@ export function App(): ReactElement {
 					<RangeControl
 						label="Line height"
 						value={effectiveTypography.lineHeight}
-						min={80}
+						min={20}
 						max={280}
 						step={1}
 						disabled={typography.auto}
@@ -551,6 +602,17 @@ export function App(): ReactElement {
 						onChange={(value) => updateImageSettings("overlayOpacity", value)}
 					/>
 				</div>
+
+				<label>
+					Gradient color
+					<input
+						type="color"
+						value={imageSettings.gradientColor}
+						onChange={(event) =>
+							updateImageSettings("gradientColor", event.target.value)
+						}
+					/>
+				</label>
 
 				<button
 					type="button"
